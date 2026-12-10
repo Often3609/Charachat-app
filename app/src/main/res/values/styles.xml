@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="Theme.CharaChat" parent="android:Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/cc_bg</item>
+    <item name="android:statusBarColor">@color/cc_bg</item>
+    <item name="android:navigationBarColor">@color/cc_bg</item>
+    <item name="android:colorAccent">#D4FF24</item>
+  </style>
+</resources>
