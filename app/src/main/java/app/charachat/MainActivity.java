@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private String base;
     private boolean failed;
     private String pendingApk;
+    private LocalBridge local;
 
     private LinearLayout overlay, ovBtns;
     private TextView ovMsg;
@@ -221,6 +222,8 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setUserAgentString("CharaChatApp/" + BuildConfig.APP_VERSION + " (Linux; Android " + Build.VERSION.RELEASE + ") AppleWebKit/537.36 (KHTML, like Gecko)");
+        local = new LocalBridge(this, web);
+        web.addJavascriptInterface(local, "CharaLocal");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
@@ -339,14 +342,101 @@ public class MainActivity extends Activity {
                     if (o.optString("name").endsWith(".apk")) apk = o.optString("browser_download_url");
                 }
                 if (apk == null || apk.isEmpty()) return;
-                String n = j.optString("body", "").replaceAll("[#*`>]", "").trim();
-                if (n.length() > 400) n = n.substring(0, 400) + "…";
+                String n = j.optString("body", "").replaceAll("(?m)^#+\\s*", "").replaceAll("[*`>]", "").trim();
+                long size = 0;
+                if (assets != null) for (int i = 0; i < assets.length(); i++) {
+                    JSONObject o = assets.getJSONObject(i);
+                    if (o.optString("name").endsWith(".apk")) size = o.optLong("size");
+                }
                 final String notes = n, url = apk;
-                runOnUiThread(() -> card("Update available",
-                        "CharaChat " + tag + " is ready." + (notes.isEmpty() ? "" : "\n\n" + notes),
-                        null, "Update", () -> beginUpdate(url), "Later", null, true));
+                final long bytes = size;
+                runOnUiThread(() -> showUpdateSheet(tag, bytes, notes, url));
             } catch (Exception ignored) {}
         }).start();
+    }
+
+
+    // ---------- update bottom sheet (version, size, notes, inline progress) ----------
+    private Dialog sheet;
+    private Button sheetOk, sheetLater;
+    private ProgressBar sheetBar;
+    private TextView sheetPct, sheetNote;
+
+    private void showUpdateSheet(String tag, long bytes, String notes, final String url) {
+        if (isFinishing()) return;
+        final Dialog d = new Dialog(this);
+        sheet = d;
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(22), dp(10), dp(22), dp(18));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF2101218);
+        bg.setCornerRadii(new float[]{dp(28), dp(28), dp(28), dp(28), 0, 0, 0, 0});
+        bg.setStroke(dp(1), 0x33FFFFFF);
+        c.setBackground(bg);
+        View grab = new View(this);
+        grab.setBackground(box(0x55FFFFFF, 0, 3));
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(40), dp(5));
+        gp.gravity = Gravity.CENTER_HORIZONTAL;
+        gp.bottomMargin = dp(14);
+        c.addView(grab, gp);
+        TextView title = text(tag + " available", 22, TXT, true);
+        title.setGravity(Gravity.CENTER);
+        c.addView(title);
+        if (bytes > 0) {
+            TextView sz = text(String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0), 14, MUTED, false);
+            sz.setGravity(Gravity.CENTER);
+            sz.setPadding(0, dp(2), 0, dp(10));
+            c.addView(sz);
+        }
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sheetNote = text(notes.isEmpty() ? "A new version of CharaChat is ready." : notes, 15, 0xFFE3E6EE, false);
+        sheetNote.setLineSpacing(0, 1.2f);
+        sv.addView(sheetNote);
+        c.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        sheetBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        sheetBar.setMax(100);
+        sheetBar.setProgressTintList(ColorStateList.valueOf(LIME));
+        sheetBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+        bp.topMargin = dp(14);
+        c.addView(sheetBar, bp);
+        sheetPct = text("", 13, MUTED, false);
+        sheetPct.setVisibility(View.GONE);
+        sheetPct.setPadding(0, dp(6), 0, 0);
+        c.addView(sheetPct);
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.topMargin = dp(16);
+        sheetLater = button("Later", false, x -> d.dismiss());
+        sheetLater.setBackground(box(0x22FFFFFF, 0, 22));
+        sheetLater.setTextColor(TXT);
+        sheetOk = button("Update", true, x -> beginUpdate(url));
+        sheetOk.setBackground(box(LIME, 0, 22));
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        l1.rightMargin = dp(10);
+        row.addView(sheetLater, l1);
+        row.addView(sheetOk, l2);
+        c.addView(row, rp);
+        d.setContentView(c);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (int) (getResources().getDisplayMetrics().heightPixels * 0.72f));
+            w.setWindowAnimations(android.R.style.Animation_InputMethod);
+        }
+        d.show();
+    }
+
+    private void sheetProgress(int p, String label) {
+        if (sheetBar == null) return;
+        sheetBar.setVisibility(View.VISIBLE);
+        sheetPct.setVisibility(View.VISIBLE);
+        sheetBar.setProgress(p);
+        sheetPct.setText(label);
     }
 
     private boolean canInstall() {
@@ -371,7 +461,9 @@ public class MainActivity extends Activity {
         pb.setIndeterminate(false);
         pb.setMax(100);
         pb.setProgressTintList(ColorStateList.valueOf(LIME));
-        final Dialog pd = card("Downloading update", "Keep the app open. The installer opens when it is done.", pb, null, null, null, null, false);
+        final boolean inSheet = sheet != null && sheet.isShowing();
+        final Dialog pd = inSheet ? null : card("Downloading update", "Keep the app open. The installer opens when it is done.", pb, null, null, null, null, false);
+        if (inSheet) { sheetOk.setEnabled(false); sheetOk.setAlpha(.5f); sheetOk.setText("Downloading…"); sheetLater.setVisibility(View.GONE); sheetProgress(0, "0%"); }
         final DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
         File old = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CharaChat-update.apk");
         if (old.exists()) old.delete();
@@ -393,14 +485,18 @@ public class MainActivity extends Activity {
                     c.close();
                 }
                 if (st == DownloadManager.STATUS_SUCCESSFUL) {
-                    runOnUiThread(() -> { pd.dismiss(); install(dm.getUriForDownloadedFile(id)); });
+                    runOnUiThread(() -> {
+                        if (pd != null) pd.dismiss();
+                        if (inSheet) { sheetProgress(100, "Done. Opening the installer…"); sheetOk.setText("Install"); sheetOk.setEnabled(true); sheetOk.setAlpha(1f); sheetOk.setOnClickListener(x -> install(dm.getUriForDownloadedFile(id))); }
+                        install(dm.getUriForDownloadedFile(id));
+                    });
                     return;
                 }
                 if (st == DownloadManager.STATUS_FAILED) {
-                    runOnUiThread(() -> { pd.dismiss(); card("Download failed", "Check your connection and try again later.", null, "OK", null, null, null, true); });
+                    runOnUiThread(() -> { if (pd != null) pd.dismiss(); if (inSheet) { sheet.dismiss(); } card("Download failed", "Check your connection and try again later.", null, "OK", null, null, null, true); });
                     return;
                 }
-                if (tot > 0) { final int p = (int) (got * 100 / tot); runOnUiThread(() -> pb.setProgress(p)); }
+                if (tot > 0) { final int p = (int) (got * 100 / tot); runOnUiThread(() -> { pb.setProgress(p); if (inSheet) sheetProgress(p, p + "%"); }); }
                 try { Thread.sleep(400); } catch (InterruptedException e) { return; }
             }
         }).start();
@@ -430,6 +526,7 @@ public class MainActivity extends Activity {
         if (pendingApk != null && canInstall()) { String u = pendingApk; pendingApk = null; download(u); }
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
+        if (req == LocalBridge.REQ_IMPORT) { if (res == RESULT_OK && data != null && data.getData() != null) local.copyIn(data.getData()); return; }
         if (req == 7 && chooser != null) { chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data)); chooser = null; }
     }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
