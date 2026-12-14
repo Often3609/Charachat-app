@@ -140,7 +140,16 @@ public class LocalBridge {
                     String err = LocalLlm.nLoad(f.getAbsolutePath(), nctx);
                     if (err != null) { emit(ev("loaded").put("ok", false).put("err", err)); return; }
                     loaded = f.getName();
-                    emit(ev("loaded").put("ok", true).put("info", LocalLlm.nInfo()));
+                    String info = LocalLlm.nInfo();
+                    String warn = "";
+                    String u = info.toUpperCase(java.util.Locale.ROOT);
+                    if (u.contains("F16") || u.contains("F32") || u.contains("Q8") || u.contains("Q6") || u.contains("Q5"))
+                        warn = "This model uses a large format (" + info.split(" \\| ")[0] + "). Q4 (Q4_0 or Q4_K_M) is much faster on a phone.";
+                    android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                    ((android.app.ActivityManager) act.getSystemService(Activity.ACTIVITY_SERVICE)).getMemoryInfo(mi);
+                    if (f.length() > mi.totalMem * 0.55)
+                        warn += (warn.isEmpty() ? "" : " ") + "This model is big for this phone's memory (" + (mi.totalMem >> 20) + " MB RAM). Expect it to be slow, or pick a smaller one.";
+                    emit(ev("loaded").put("ok", true).put("info", info).put("warn", warn));
                 }
             } catch (Throwable t) {
                 try { emit(ev("loaded").put("ok", false).put("err", String.valueOf(t))); } catch (Exception ignored) {}
@@ -149,7 +158,7 @@ public class LocalBridge {
     }
 
     @JavascriptInterface public void chat(final String messagesJson, final float temp, final int maxTokens) {
-        run(messagesJson, temp, maxTokens, 0, 0f, 0f, 0f);
+        run(messagesJson, temp, maxTokens, 0, 0f, 0f, 0f, false);
     }
 
     /** Newer entry point: sampling settings arrive as JSON {temperature,max_tokens,top_k,top_p,rep_penalty,freq_penalty}. */
@@ -157,15 +166,15 @@ public class LocalBridge {
         try {
             JSONObject g = new JSONObject(genJson);
             run(messagesJson, (float) g.optDouble("temperature", 0.8), g.optInt("max_tokens", 400), g.optInt("top_k", 0),
-                    (float) g.optDouble("top_p", 0), (float) g.optDouble("rep_penalty", 0), (float) g.optDouble("freq_penalty", 0));
-        } catch (Exception e) { run(messagesJson, 0.8f, 400, 0, 0f, 0f, 0f); }
+                    (float) g.optDouble("top_p", 0), (float) g.optDouble("rep_penalty", 0), (float) g.optDouble("freq_penalty", 0), g.optBoolean("skip_think", false));
+        } catch (Exception e) { run(messagesJson, 0.8f, 400, 0, 0f, 0f, 0f, false); }
     }
 
-    private void run(final String messagesJson, final float temp, final int maxTokens, final int topK, final float topP, final float rep, final float freq) {
+    private void run(final String messagesJson, final float temp, final int maxTokens, final int topK, final float topP, final float rep, final float freq, final boolean skipThink) {
         if (busy) return;
         busy = true;
         new Thread(() -> {
-            String err = null;
+            String err = null, stats = "";
             try {
                 JSONArray a = new JSONArray(messagesJson);
                 String[] roles = new String[a.length()], texts = new String[a.length()];
@@ -174,18 +183,35 @@ public class LocalBridge {
                     roles[i] = m.optString("role", "user");
                     texts[i] = m.optString("content", "");
                 }
+                long t0 = System.nanoTime(), t1 = t0;
+                int gen = 0, reused = 0, ptoks = 0;
                 synchronized (this) {
-                    err = LocalLlm.nStart(roles, texts, temp, maxTokens, topK, topP, rep, freq);
+                    err = LocalLlm.nStart(roles, texts, temp, maxTokens, topK, topP, rep, freq, skipThink);
                     if (err == null) {
-                        byte[] b;
-                        while ((b = LocalLlm.nNext()) != null) {
-                            if (b.length > 0) emit(ev("token").put("t", new String(b, StandardCharsets.UTF_8)));
+                        ptoks = LocalLlm.nPromptTokens();
+                        reused = LocalLlm.nReused();
+                        int last = -1, p;
+                        emit(ev("progress").put("pct", 0).put("tokens", ptoks - reused));
+                        while ((p = LocalLlm.nPrefill()) >= 0 && p < 100) {     // the chat is read in small chunks
+                            if (p != last) { last = p; emit(ev("progress").put("pct", p).put("tokens", ptoks - reused)); }
+                        }
+                        if (p == -1) err = "The model failed while reading the chat. Try a smaller memory size.";
+                        t1 = System.nanoTime();
+                        if (err == null && p != -2) {
+                            byte[] b;
+                            while ((b = LocalLlm.nNext()) != null) {
+                                gen++;
+                                if (b.length > 0) emit(ev("token").put("t", new String(b, StandardCharsets.UTF_8)));
+                            }
                         }
                     }
                 }
+                double read = (t1 - t0) / 1e9, wrote = (System.nanoTime() - t1) / 1e9;
+                stats = String.format(java.util.Locale.US, "Read %d tokens in %.0fs. Wrote %d tokens at %.1f tokens/s.",
+                        Math.max(ptoks - reused, 0), read, gen, wrote > 0 ? gen / wrote : 0);
             } catch (Throwable t) { err = String.valueOf(t); }
             busy = false;
-            try { emit(ev("end").put("err", err == null ? JSONObject.NULL : err)); } catch (Exception ignored) {}
+            try { emit(ev("end").put("err", err == null ? JSONObject.NULL : err).put("stats", stats)); } catch (Exception ignored) {}
         }).start();
     }
 
