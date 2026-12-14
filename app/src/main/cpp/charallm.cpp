@@ -114,7 +114,8 @@ static bool decode(std::vector<llama_token> &toks, size_t from) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_app_charachat_LocalLlm_nStart(
-        JNIEnv *env, jclass, jobjectArray jroles, jobjectArray jtexts, jfloat temp, jint maxTokens) {
+        JNIEnv *env, jclass, jobjectArray jroles, jobjectArray jtexts, jfloat temp, jint maxTokens,
+        jint topK, jfloat topP, jfloat repPen, jfloat freqPen) {
     if (!g_ctx) return env->NewStringUTF("No model is loaded.");
     g_stop = false;
     g_pending.clear();
@@ -148,9 +149,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_charachat_LocalLlm_nStart(
 
     if (g_smpl) llama_sampler_free(g_smpl);
     g_smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(g_vocab), 64, 1.08f, 0.0f, 0.0f));
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_p(0.95f, 1));
+    llama_sampler_chain_add(g_smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(g_vocab), 64, repPen > 0.0f ? repPen : 1.08f, freqPen, 0.0f));
+    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_k(topK > 0 ? topK : 40));
+    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_p(topP > 0.0f ? topP : 0.95f, 1));
     llama_sampler_chain_add(g_smpl, llama_sampler_init_min_p(0.05f, 1));
     llama_sampler_chain_add(g_smpl, llama_sampler_init_temp(temp > 0.01f ? temp : 0.8f));
     llama_sampler_chain_add(g_smpl, llama_sampler_init_dist((uint32_t) time(nullptr)));

@@ -13,7 +13,7 @@ final class LocalLlm {
     static native String nLoad(String path, int nctx);   // null on success, else an error message
     static native void nUnload();
     static native String nInfo();
-    static native String nStart(String[] roles, String[] texts, float temp, int maxTokens);   // null on success
+    static native String nStart(String[] roles, String[] texts, float temp, int maxTokens, int topK, float topP, float repPen, float freqPen);   // null on success
     static native byte[] nNext();                          // UTF-8 bytes; null when finished
     static native void nStop();
 }

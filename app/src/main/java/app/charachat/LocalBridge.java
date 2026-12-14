@@ -149,6 +149,19 @@ public class LocalBridge {
     }
 
     @JavascriptInterface public void chat(final String messagesJson, final float temp, final int maxTokens) {
+        run(messagesJson, temp, maxTokens, 0, 0f, 0f, 0f);
+    }
+
+    /** Newer entry point: sampling settings arrive as JSON {temperature,max_tokens,top_k,top_p,rep_penalty,freq_penalty}. */
+    @JavascriptInterface public void chat2(final String messagesJson, final String genJson) {
+        try {
+            JSONObject g = new JSONObject(genJson);
+            run(messagesJson, (float) g.optDouble("temperature", 0.8), g.optInt("max_tokens", 400), g.optInt("top_k", 0),
+                    (float) g.optDouble("top_p", 0), (float) g.optDouble("rep_penalty", 0), (float) g.optDouble("freq_penalty", 0));
+        } catch (Exception e) { run(messagesJson, 0.8f, 400, 0, 0f, 0f, 0f); }
+    }
+
+    private void run(final String messagesJson, final float temp, final int maxTokens, final int topK, final float topP, final float rep, final float freq) {
         if (busy) return;
         busy = true;
         new Thread(() -> {
@@ -162,7 +175,7 @@ public class LocalBridge {
                     texts[i] = m.optString("content", "");
                 }
                 synchronized (this) {
-                    err = LocalLlm.nStart(roles, texts, temp, maxTokens);
+                    err = LocalLlm.nStart(roles, texts, temp, maxTokens, topK, topP, rep, freq);
                     if (err == null) {
                         byte[] b;
                         while ((b = LocalLlm.nNext()) != null) {
