@@ -1,3 +1,4 @@
+#include <cstring>
 // Minimal on-device chat engine on top of llama.cpp's C API. One model, one chat at a time.
 #include <jni.h>
 #include <android/log.h>
@@ -28,6 +29,7 @@ static std::string g_err;
 static std::vector<llama_token> g_prompt;       // tokens of the current prompt
 static size_t g_pdone = 0;                      // how many of them are in the KV cache
 static int g_reused = 0;
+static int g_threads = 0;
 
 // Threads: only the fast ("big") cores. Mixing in the slow cores makes every step wait for the slowest thread.
 static int big_core_threads() {
@@ -93,6 +95,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_charachat_LocalLlm_nLoad(JNIEnv *e
     cp.n_ubatch = 256;
     int n = big_core_threads();
     LOGI("using %d threads", n);
+    g_threads = n;
     cp.n_threads = n;
     cp.n_threads_batch = n;
     g_ctx = llama_init_from_model(g_model, cp);
@@ -113,6 +116,17 @@ static std::string apply_template(const std::vector<std::string> &roles, const s
     if (!roles.empty()) m.push_back({roles[0].c_str(), texts[0].c_str()});
     for (size_t i = std::max<size_t>(from_msg, 1); i < roles.size(); i++) m.push_back({roles[i].c_str(), texts[i].c_str()});
     const char *tmpl = llama_model_chat_template(g_model, nullptr);
+    // Gemma 4 uses <|turn>role ... <turn|>, which the built-in template list doesn't know yet.
+    if (tmpl && strstr(tmpl, "<|turn>")) {
+        std::string o;
+        for (auto &mm : m) {
+            std::string r = mm.role;
+            if (r == "assistant") r = "model";
+            o += "<|turn>" + r + "\n" + mm.content + "<turn|>\n";
+        }
+        o += "<|turn>model\n";
+        return o;
+    }
     size_t total = 256;
     for (auto &t : texts) total += t.size() * 2 + 32;
     std::vector<char> buf(total);
@@ -223,3 +237,9 @@ extern "C" JNIEXPORT jint JNICALL Java_app_charachat_LocalLlm_nPrefill(JNIEnv *,
 
 extern "C" JNIEXPORT jint JNICALL Java_app_charachat_LocalLlm_nPromptTokens(JNIEnv *, jclass) { return (jint) g_prompt.size(); }
 extern "C" JNIEXPORT jint JNICALL Java_app_charachat_LocalLlm_nReused(JNIEnv *, jclass) { return (jint) g_reused; }
+
+extern "C" JNIEXPORT jint JNICALL Java_app_charachat_LocalLlm_nThreads(JNIEnv *, jclass) { return g_threads; }
+extern "C" JNIEXPORT jstring JNICALL Java_app_charachat_LocalLlm_nSysInfo(JNIEnv *env, jclass) {
+    const char *s = llama_print_system_info();
+    return env->NewStringUTF(s ? s : "");
+}

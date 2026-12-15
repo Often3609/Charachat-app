@@ -123,6 +123,52 @@ public class LocalBridge {
         }).start();
     }
 
+    private volatile boolean dlCancel;
+    private volatile boolean dlBusy;
+
+    @JavascriptInterface public void cancelDownload() { dlCancel = true; }
+
+    /** Downloads a .gguf from Hugging Face into the models folder. Resumes a partial file. */
+    @JavascriptInterface public void downloadModel(final String url, final String fname) {
+        if (dlBusy) return;
+        dlBusy = true; dlCancel = false;
+        new Thread(() -> {
+            java.net.HttpURLConnection c = null;
+            try {
+                if (!url.startsWith("https://huggingface.co/")) throw new java.io.IOException("Download address not allowed.");
+                String name = fname.replaceAll("[^A-Za-z0-9._ -]", "_");
+                if (!name.toLowerCase().endsWith(".gguf")) throw new java.io.IOException("Bad file name.");
+                File out = new File(dir, name), tmp = new File(dir, name + ".part");
+                if (out.exists()) { emit(ev("download").put("done", true)); return; }
+                long have = tmp.exists() ? tmp.length() : 0;
+                c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(20000); c.setReadTimeout(30000);
+                if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                int code = c.getResponseCode();
+                if (code != 200 && code != 206) throw new java.io.IOException("Server said " + code + ".");
+                if (code == 200) have = 0;
+                long total = have + c.getContentLengthLong();
+                if (dir.getUsableSpace() < (total - have) + 100L * 1048576) throw new java.io.IOException("Not enough free storage (needs about " + (total >> 30) + " GB).");
+                int last = -1; long got = have, lastT = 0;
+                try (InputStream in = c.getInputStream(); FileOutputStream os = new FileOutputStream(tmp, have > 0)) {
+                    byte[] buf = new byte[1 << 18]; int r;
+                    while ((r = in.read(buf)) > 0) {
+                        if (dlCancel) { emit(ev("download").put("done", true).put("err", "Paused. Tap download again to continue.")); return; }
+                        os.write(buf, 0, r); got += r;
+                        long now = System.currentTimeMillis();
+                        int p = total > 0 ? (int) (got * 100 / total) : 0;
+                        if (p != last && now - lastT > 400) { last = p; lastT = now; emit(ev("download").put("pct", p).put("mb", got >> 20).put("total", total >> 20).put("done", false)); }
+                    }
+                }
+                if (total > 0 && got < total) throw new java.io.IOException("Connection dropped. Tap download again to continue.");
+                if (!tmp.renameTo(out)) throw new java.io.IOException("Couldn't save the file.");
+                emit(ev("download").put("done", true));
+            } catch (Throwable t) {
+                try { emit(ev("download").put("done", true).put("err", String.valueOf(t.getMessage()) + " Tap download again to continue.")); } catch (Exception ignored) {}
+            } finally { if (c != null) c.disconnect(); dlBusy = false; }
+        }).start();
+    }
+
     @JavascriptInterface public void deleteModel(String name) {
         File f = new File(dir, new File(name).getName());
         if (f.getName().equals(loaded)) { LocalLlm.nStop(); LocalLlm.nUnload(); loaded = ""; }
@@ -212,6 +258,43 @@ public class LocalBridge {
             } catch (Throwable t) { err = String.valueOf(t); }
             busy = false;
             try { emit(ev("end").put("err", err == null ? JSONObject.NULL : err).put("stats", stats)); } catch (Exception ignored) {}
+        }).start();
+    }
+
+    /** Speed test: reads about 300 tokens, writes 24, and reports tokens per second plus what the CPU engine found. */
+    @JavascriptInterface public void bench() {
+        if (busy) return;
+        busy = true;
+        new Thread(() -> {
+            JSONObject o = ev("bench");
+            try {
+                synchronized (this) {
+                    if (!LocalLlm.ok || loaded.isEmpty()) { o.put("err", "Load a model first (tap Use this model)."); }
+                    else {
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < 160; i++) sb.append("The quick brown fox jumps over the lazy dog. ");
+                        String err = LocalLlm.nStart(new String[]{"user"}, new String[]{sb.toString() + " Say hi."}, 0.8f, 24, 0, 0f, 0f, 0f, false);
+                        if (err != null) o.put("err", err);
+                        else {
+                            int n = LocalLlm.nPromptTokens() - LocalLlm.nReused();
+                            long t0 = System.nanoTime();
+                            int p;
+                            while ((p = LocalLlm.nPrefill()) >= 0 && p < 100) { }
+                            long t1 = System.nanoTime();
+                            int g = 0;
+                            while (LocalLlm.nNext() != null) g++;
+                            long t2 = System.nanoTime();
+                            o.put("read_tps", n / Math.max((t1 - t0) / 1e9, 0.001));
+                            o.put("write_tps", g / Math.max((t2 - t1) / 1e9, 0.001));
+                            o.put("tokens", n);
+                            o.put("threads", LocalLlm.nThreads());
+                            o.put("sys", LocalLlm.nSysInfo());
+                        }
+                    }
+                }
+            } catch (Throwable t) { try { o.put("err", String.valueOf(t)); } catch (Exception ignored) {} }
+            busy = false;
+            emit(o);
         }).start();
     }
 

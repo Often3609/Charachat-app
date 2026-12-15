@@ -16,7 +16,9 @@ final class LocalLlm {
     static native String nStart(String[] roles, String[] texts, float temp, int maxTokens, int topK, float topP, float repPen, float freqPen, boolean skipThink);
     static native int nPrefill();                          // 0..100 percent, -1 error, -2 stopped
     static native int nPromptTokens();
-    static native int nReused();   // null on success
+    static native int nReused();
+    static native int nThreads();
+    static native String nSysInfo();   // null on success
     static native byte[] nNext();                          // UTF-8 bytes; null when finished
     static native void nStop();
 }
