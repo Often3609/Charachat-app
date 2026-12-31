@@ -246,6 +246,22 @@ public class MainActivity extends Activity {
                 if (!failed) hideOverlay();
             }
         });
+        web.setDownloadListener((url, ua, cd, mime, len) -> {
+            try {
+                String name = android.webkit.URLUtil.guessFileName(url, cd, mime);
+                android.app.DownloadManager.Request r = new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+                r.addRequestHeader("Cookie", android.webkit.CookieManager.getInstance().getCookie(url));
+                r.addRequestHeader("User-Agent", ua);
+                r.setMimeType(mime);
+                r.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                try { r.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name); }
+                catch (Exception e) { r.setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, name); }
+                ((android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                android.widget.Toast.makeText(this, "Downloading " + name, android.widget.Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                android.widget.Toast.makeText(this, "Download failed", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onJsAlert(WebView v, String url, String msg, JsResult r) {
                 card("CharaChat", msg, null, "OK", r::confirm, null, null, false).setOnCancelListener(d -> r.cancel());
