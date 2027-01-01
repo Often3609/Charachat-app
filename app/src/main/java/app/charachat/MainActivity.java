@@ -39,6 +39,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -57,7 +58,10 @@ public class MainActivity extends Activity {
             TXT = 0xFFFFFFFF, MUTED = 0xFFB4BAC8;
 
     private WebView web;
-    private SharedPreferences prefs;
+    SharedPreferences prefs;
+    private NativeUi nat;
+    private boolean webMode, clearHist;
+    private LinearLayout webBar;
     private ValueCallback<Uri[]> chooser;
     private String base;
     private boolean failed;
@@ -159,10 +163,13 @@ public class MainActivity extends Activity {
         overlay.setPadding(dp(32), dp(32), dp(32), dp(32));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         overlay.addView(logo, new LinearLayout.LayoutParams(dp(140), dp(140)));
         TextView name = text("CharaChat", 28, TXT, true);
         name.setPadding(0, dp(10), 0, 0);
-        overlay.addView(name);
+        name.setGravity(Gravity.CENTER);
+        name.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        overlay.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ovMsg = text("", 14, MUTED, false);
         ovMsg.setGravity(Gravity.CENTER);
         ovMsg.setPadding(0, dp(8), 0, dp(14));
@@ -212,6 +219,10 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(BG);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (prefs.getBoolean("native", true)) {
+            try { nat = new NativeUi(this, root); } catch (Throwable t) { nat = null; }
+        }
+        buildWebBar(root);
         buildOverlay(root);
         setContentView(root);
 
@@ -243,6 +254,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v, String url) {
                 CookieManager.getInstance().flush();
+                if (clearHist && url != null && !url.startsWith("about:")) { clearHist = false; v.clearHistory(); }
                 if (!failed) hideOverlay();
             }
         });
@@ -311,6 +323,9 @@ public class MainActivity extends Activity {
     private void open(String url) {
         base = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
         failed = false;
+        if (nat != null) {
+            try { hideOverlay(); nat.start(base); return; } catch (Throwable t) { nat = null; }
+        }
         showLoading("Connecting…");
         web.loadUrl(base + "/");
     }
@@ -337,7 +352,7 @@ public class MainActivity extends Activity {
     }
 
     // ---------- in-app updates (checks the latest GitHub release) ----------
-    private void checkUpdate() {
+    void checkUpdate() {
         new Thread(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL("https://api.github.com/repos/" + BuildConfig.GITHUB_REPO + "/releases/latest").openConnection();
@@ -545,6 +560,59 @@ public class MainActivity extends Activity {
         if (req == LocalBridge.REQ_IMPORT) { if (res == RESULT_OK && data != null && data.getData() != null) local.copyIn(data.getData()); return; }
         if (req == 7 && chooser != null) { chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data)); chooser = null; }
     }
-    @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    // ---------- native app <-> website bridge ----------
+    private void buildWebBar(FrameLayout root) {
+        webBar = new LinearLayout(this);
+        webBar.setGravity(Gravity.CENTER_VERTICAL);
+        webBar.setBackgroundColor(BG);
+        webBar.setPadding(dp(8), 0, dp(8), 0);
+        TextView back = text("‹  Back to app", 15, LIME, true);
+        back.setPadding(dp(10), dp(10), dp(14), dp(10));
+        back.setOnClickListener(v -> closeWeb());
+        webBar.addView(back);
+        webBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.TOP);
+        root.addView(webBar, lp);
+    }
+
+    /** Shows a page of the website (for features that aren't native yet). */
+    void openWeb(String path) {
+        if (nat == null || base == null) return;
+        webMode = true;
+        clearHist = true;
+        nat.showLayer(false);
+        webBar.setVisibility(View.VISIBLE);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+        lp.topMargin = dp(46);
+        web.setLayoutParams(lp);
+        web.loadUrl(base + path);
+    }
+
+    void closeWeb() {
+        webMode = false;
+        webBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+        lp.topMargin = 0;
+        web.setLayoutParams(lp);
+        web.loadUrl("about:blank");
+        if (nat != null) { nat.showLayer(true); nat.refreshCurrent(); }
+    }
+
+    /** Switch between the native app and the classic website view. */
+    void setNative(boolean on) {
+        prefs.edit().putBoolean("native", on).apply();
+        Toast.makeText(this, on ? "Native app on. Restarting…" : "Classic mode on. Restarting…", Toast.LENGTH_SHORT).show();
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        finish();
+        startActivity(i);
+    }
+
+    @Override public void onBackPressed() {
+        if (webMode) { if (web.canGoBack()) web.goBack(); else closeWeb(); return; }
+        if (nat != null && nat.back()) return;
+        if (nat == null && web.canGoBack()) { web.goBack(); return; }
+        super.onBackPressed();
+    }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
 }
