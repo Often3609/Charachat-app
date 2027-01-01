@@ -219,7 +219,7 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(BG);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (prefs.getBoolean("native", true)) {
+        if (prefs.getBoolean("native", false)) {
             try { nat = new NativeUi(this, root); } catch (Throwable t) { nat = null; }
         }
         buildWebBar(root);
